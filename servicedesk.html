@@ -3090,12 +3090,12 @@ async function openCompliance(pid){
     sb.from('people').select('*').eq('id',pid).single(),
     sb.from('compliance_gates').select('*').order('sort'),
     sb.from('person_compliance').select('*').eq('person_id',pid),
-    sb.from('doc_templates').select('id,name,gate_key').not('gate_key','is',null)
+    sb.from('doc_templates').select('id,name,gate_key,applies_to,active').not('gate_key','is',null).eq('active',true)
   ]);
   if (!p) return toast('Person not found', true);
 
   const byKey = {}; (mine||[]).forEach(r => byKey[r.gate_key] = r);
-  const tplFor = {}; (tpls||[]).forEach(t => tplFor[t.gate_key] = t);
+  const tplFor = {}; [...new Set((tpls||[]).map(t=>t.gate_key))].forEach(k => { const c = tplsForPerson((tpls||[]).filter(t=>t.gate_key===k), p.type); if (c.length) tplFor[k] = c[0]; });
   const today = new Date().toISOString().slice(0,10);
   const applies = (gates||[]).filter(g => (g.applies_to||[]).includes(p.type));
 
@@ -3139,17 +3139,33 @@ function issueGateDocFilled(){
   const add = {}; document.querySelectorAll('[id^="gx_"]').forEach(el=>{ add[el.id.slice(3)] = el.value.trim(); });
   const blank = Object.keys(add).filter(k=>!add[k]);
   if (blank.length) return toast('Please fill in: '+blank.map(k=>k.replace(/_/g,' ')).join(', '), true);
-  closeModal(); issueGateDoc(g.pid, g.gateKey, Object.assign({}, g.vals, add));
+  closeModal(); issueGateDoc(g.pid, g.gateKey, Object.assign({}, g.vals, add, { __tpl: g.tpl, __filled: true }));
+}
+// Templates carry applies_to (board, staff, volunteer). A person gets the
+// version written for their role; null means anyone.
+function tplsForPerson(tpls, type){
+  const act = (tpls||[]).filter(t => t.active !== false);
+  const exact = act.filter(t => Array.isArray(t.applies_to) && t.applies_to.includes(type));
+  return exact.length ? exact : act.filter(t => !t.applies_to || !t.applies_to.length);
 }
 async function issueGateDoc(pid, gateKey, extra){
   const [{ data:p }, { data:tpls }] = await Promise.all([
     sb.from('people').select('*').eq('id',pid).single(),
-    sb.from('doc_templates').select('*').eq('gate_key',gateKey).eq('active',true).limit(1)
+    sb.from('doc_templates').select('*').eq('gate_key',gateKey).eq('active',true)
   ]);
   if (!p) return toast('Person not found', true);
-  if (!tpls || !tpls.length) return toast('No document has been drafted for this requirement yet', true);
-  const t = tpls[0];
-  const today = new Date().toISOString().slice(0,10);
+  const cands = tplsForPerson(tpls, p.type);
+  if (!cands.length) return toast('No document has been drafted for this requirement for a '+p.type+' yet', true);
+  const pick = extra && extra.__tpl ? cands.find(c=>c.id===extra.__tpl) : null;
+  if (!pick && cands.length > 1){
+    window.__gatePick = { pid, gateKey };
+    return modal(`<h2 class="serif text-2xl font-semibold mb-1" style="color:var(--navy)">Which document for ${esc(p.name)}?</h2>
+      <p class="text-sm text-gray-500 mb-3">More than one version fits this requirement.</p>
+      ${cands.map(c=>`<button class="btn btn-ghost w-full text-left mb-2" onclick="closeModal();issueGateDoc('${pid}','${gateKey}',{__tpl:'${c.id}'})">${esc(c.name)}</button>`).join('')}
+      <div class="text-right mt-2"><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>`);
+  }
+  const t = pick || cands[0];
+  const today = new Date().toLocaleDateString('en-US',{year:'numeric',month:'long',day:'numeric'});
   const org = ORG_LEGAL||ORG.name||'';
   // Everything we already know about the person and the Trust, under every
   // name the templates use. Anything still unknown is asked for below.
@@ -3160,15 +3176,18 @@ async function issueGateDoc(pid, gateKey, extra){
                  seat:p.country||'', country:p.country||'',
                  organization:org, org_name:org, org_legal_name:org,
                  issue_date:today, effective_date:today, start_date:today,
+                 coi_role: p.type==='board' ? 'Advisory Board Member' : (p.role_title||'Staff'),
                  period:String(new Date().getFullYear()) }, extra||{});
   const used = Array.from(new Set([...(t.fields||[]), ...((t.body_md||'').match(/{{\s*(\w+)\s*}}/g)||[]).map(m=>m.replace(/[{}\s]/g,''))]));
   const missing = used.filter(f=> vals[f]==null || String(vals[f]).trim()==='');
-  if (missing.length && !extra){
-    window.__gate = { pid, gateKey, vals };
+  if (missing.length && !(extra && extra.__filled)){
+    window.__gate = { pid, gateKey, vals, tpl: t.id };
     return modal(`<h2 class="serif text-2xl font-semibold mb-1" style="color:var(--navy)">${esc(t.name)}</h2>
       <p class="text-sm text-gray-500 mb-3">A few details are needed before this goes to ${esc(p.name)}.</p>
       ${missing.map(f=>`<label class="block text-sm font-semibold mt-2">${esc(f.replace(/_/g,' ').replace(/^./,c=>c.toUpperCase()))}</label>
-        <input id="gx_${f}" placeholder="${esc(f.replace(/_/g,' '))}">`).join('')}
+        ${f==='disclosure_statement'
+          ? `<textarea id="gx_${f}" rows="3" placeholder="No conflict: to the best of my knowledge, neither I nor any member of my family has any Financial Interest or Institutional Conflict. (Or write what the member disclosed.)"></textarea>`
+          : `<input id="gx_${f}" placeholder="${esc(f.replace(/_/g,' '))}">`}`).join('')}
       <div class="text-right mt-4"><button class="btn btn-ghost mr-2" onclick="closeModal()">Cancel</button>
       <button class="btn btn-gold" onclick="issueGateDocFilled()">Create signing link</button></div>`);
   }
