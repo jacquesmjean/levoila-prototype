@@ -33,6 +33,7 @@ window.TENANT_CONFIG = {
     wordmark: "EnnobleRise™",
     wordmarkSub: "GLOBAL TRUST",
     logoUrl: "https://ennoblerise.org/images/emblem.png",
+    donateQrUrl: "https://ennoblerise.org/images/qr-donate-zeffy.png",   // used by the picture maker
     blogLabel: "Insights",
     // Accounts are provisioned by an administrator; nobody self-registers.
     allowSelfSignup: false,
