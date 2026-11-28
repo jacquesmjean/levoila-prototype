@@ -629,7 +629,7 @@
         <p class="text-xs text-gray-400 mb-4">A role bundles the sections, document groups, and countries a person can see. Assign a role to provision someone in one click; you can still fine-tune any individual afterward.</p>
         <div id="rolesGrid" class="mb-9"></div>
 
-        <div class="cc-section-label">Function access · who sees what</div>
+        <div class="flex items-center justify-between flex-wrap gap-3"><div class="cc-section-label" style="margin-bottom:0">Function access · who sees what</div><button class="btn btn-gold" onclick="openAddTeammate()">+ Add teammate</button></div>
         <p class="text-xs text-gray-400 mb-4">Assign a role, or fine-tune the exact sections an account can open. Departure deactivates the account, revokes every grant, and archives the person — all written to the audit chain.</p>
         <div id="functionAccessTable" class="mb-9"></div>
 
@@ -726,7 +726,7 @@
       <div id="view-social" class="view">
         <div class="flex items-center justify-between mb-1 flex-wrap gap-3">
           <h1 class="page-head serif text-3xl font-semibold" style="color:var(--navy);">Social</h1>
-          <button class="btn btn-gold" onclick="openNewSocial()">+ Compose</button>
+          <div class="flex gap-2"><button class="btn btn-ghost" onclick="openCampaign()">Launch a campaign</button><button class="btn btn-gold" onclick="openNewSocial()">+ Compose</button></div>
         </div>
         <p class="text-sm text-gray-500 mb-4">Compose, schedule, and publish across platforms. Publishing goes out through the accounts <span class="tenant-org">this organization</span> has connected in Blotato; performance flows back here.</p>
         <div id="socialConnBanner" class="mb-6"></div>
@@ -897,7 +897,7 @@ async function applyAuth(session){
     try { const { data:ts } = await sb.from('tenant_settings').select('*').limit(1).maybeSingle(); if(ts){ TSET=ts; applyTenantSettings(ts); } } catch(e){}
     $('authView').classList.add('hidden'); $('deniedView').classList.add('hidden'); $('appView').classList.remove('hidden');
     $('whoami').textContent = `${ME.email} · ${ME.role}`;
-    buildNav(); show('overview');
+    buildNav(); { const first = canSee('overview') ? 'overview' : ((VIEWS.find(([k])=>canSee(k))||['overview'])[0]); show(first); }
   } catch (e) {
     console.error('auth gate failed', e);
     try { $('authView').classList.remove('hidden'); $('appView').classList.add('hidden'); $('deniedView').classList.add('hidden'); } catch(_){}
@@ -2224,6 +2224,7 @@ function mediaPicker(inputId){
   setTimeout(()=>mediaPreview(inputId), 0);
   return `<div class="flex items-center gap-3 mt-2"><label class="btn btn-ghost" style="cursor:pointer;margin:0">Upload image
     <input type="file" accept="image/*,video/mp4" style="display:none" onchange="mediaUpload(this,'${inputId}')"></label>
+    <button type="button" class="btn btn-ghost" style="margin:0" onclick="openDesigner('${inputId}')">Create a picture</button>
     <span id="${inputId}_msg" class="text-xs text-gray-400"></span><img id="${inputId}_img" alt="" style="max-height:56px;border-radius:6px;display:none"></div>`;
 }
 function mediaPreview(inputId){
@@ -2241,6 +2242,103 @@ async function mediaUpload(el, inputId){
   const { data } = sb.storage.from('media').getPublicUrl(path);
   $(inputId).value = data.publicUrl; $(inputId+'_msg').textContent = 'Uploaded'; mediaPreview(inputId);
 }
+/* ===================== Picture maker =====================
+   Branded social images made in the browser: no outside service, no cost.
+   Opens over whatever is on screen and drops the saved picture's link into
+   the field it was opened from. */
+const DZ_SIZES = { square:['Square · Instagram, Facebook',1080,1080], portrait:['Portrait · Instagram feed',1080,1350],
+                   landscape:['Wide · LinkedIn, X, Facebook link',1200,628], story:['Story · Instagram, WhatsApp',1080,1920] };
+const DZ_LAYOUTS = { quote:'Quote', photo:'Photo and headline', announce:'Announcement', give:'Give' };
+let DZ = null;
+function dzBrand(){ const b=(CFG&&CFG.brand)||{}; return { deep:b.deep||'#13255E', deeper:b.deeper||'#0B1640', navy:b.navy||'#1E3A8A', gold:b.gold||'#D9A514',
+  cream:b.cream||'#FAFBFD', disp:b.displayFont||'Georgia', body:b.bodyFont||'Helvetica' }; }
+function openDesigner(inputId){
+  DZ = { inputId, size:'square', layout:'quote', photo:null, logo:null, qr:null };
+  const o = document.createElement('div'); o.id='dzOverlay';
+  o.style.cssText='position:fixed;inset:0;background:rgba(10,14,30,.6);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  o.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:980px;width:100%;max-height:94vh;overflow:auto;padding:22px">
+    <div class="flex items-start justify-between mb-3"><h2 class="serif text-2xl font-semibold" style="color:var(--navy)">Create a picture</h2>
+      <button class="btn btn-ghost" onclick="closeDesigner()">Close</button></div>
+    <div class="grid md:grid-cols-2 gap-5">
+      <div>
+        <label>Size</label><select id="dzSize" onchange="DZ.size=this.value;dzDraw()">${Object.entries(DZ_SIZES).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')}</select>
+        <label class="mt-2 block">Layout</label><div class="flex gap-2 flex-wrap mb-2">${Object.entries(DZ_LAYOUTS).map(([k,l])=>`<button class="pill-tab ${k==='quote'?'active':''}" data-dzl="${k}" onclick="dzLayout('${k}')">${l}</button>`).join('')}</div>
+        <label>Headline</label><textarea id="dzHead" rows="3" oninput="dzDraw()">${esc(ORG.motto||'Write your headline here')}</textarea>
+        <label class="mt-2 block">Second line</label><input id="dzSub" oninput="dzDraw()" value="${esc(ORG.name||'')}">
+        <label class="mt-2 block">Small print or link</label><input id="dzFoot" oninput="dzDraw()" value="${esc((ORG.domain||'').replace(/^https?:\/\//,''))}">
+        <label class="mt-2 block">Photo (optional)</label><input type="file" accept="image/*" onchange="dzPhoto(this)">
+        <label class="chk mt-2"><input type="checkbox" id="dzLogo" checked onchange="dzDraw()"> Show logo</label>
+        <div class="text-xs text-gray-400 mt-3">Tip: keep headlines under 15 words. The picture saves at full size for each platform.</div>
+      </div>
+      <div><canvas id="dzCanvas" style="width:100%;height:auto;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.15);background:#eee"></canvas>
+        <div class="flex justify-end gap-2 mt-3"><button class="btn btn-ghost" onclick="dzDownload()">Download</button>
+        <button class="btn btn-gold" onclick="dzUse()">Use this picture</button></div><div id="dzMsg" class="text-xs text-gray-400 text-right mt-1"></div></div>
+    </div></div>`;
+  document.body.appendChild(o);
+  const load = (src) => new Promise(res => { if(!src) return res(null); const i=new Image(); i.crossOrigin='anonymous'; i.onload=()=>res(i); i.onerror=()=>res(null); i.src=src; });
+  const B = dzBrand();
+  Promise.all([load(ORG.logoUrl), load(ORG.donateQrUrl), document.fonts ? Promise.all([document.fonts.load(`700 40px "${B.disp}"`), document.fonts.load(`400 30px "${B.body}"`)]).catch(()=>{}) : null])
+    .then(([logo, qr]) => { DZ.logo=logo; DZ.qr=qr; dzDraw(); });
+  dzDraw();
+}
+function closeDesigner(){ const o=$('dzOverlay'); if(o) o.remove(); DZ=null; }
+function dzLayout(k){ DZ.layout=k; document.querySelectorAll('[data-dzl]').forEach(b=>b.classList.toggle('active', b.dataset.dzl===k));
+  const untouched = $('dzHead').value === (ORG.motto||'Write your headline here');
+  if (k==='give' && untouched) { $('dzHead').value='Every gift changes a life'; $('dzSub').value='Give monthly, or once'; }
+  if (k==='announce' && untouched) { $('dzHead').value='Your event title'; $('dzSub').value='Day, time \u00b7 place'; }
+  dzDraw(); }
+function dzPhoto(el){ const f=el.files&&el.files[0]; if(!f) return; const r=new FileReader(); r.onload=()=>{ const i=new Image(); i.onload=()=>{ DZ.photo=i; if(DZ.layout==='quote') dzLayout('photo'); else dzDraw(); }; i.src=r.result; }; r.readAsDataURL(f); }
+function dzWrap(ctx, text, maxW){ const words=(text||'').split(/\s+/).filter(Boolean), lines=[]; let line='';
+  for (const w of words){ const t=line?line+' '+w:w; if (ctx.measureText(t).width>maxW && line){ lines.push(line); line=w; } else line=t; }
+  if (line) lines.push(line); return lines; }
+function dzFit(ctx, text, maxW, maxH, family, weight, start, min, lh){ let size=start, lines;
+  do { ctx.font=`${weight} ${size}px "${family}", Georgia, serif`; lines=dzWrap(ctx,text,maxW); if (lines.length*size*lh<=maxH) break; size-=4; } while(size>min);
+  return { size, lines }; }
+function dzCover(ctx, img, w, h){ const r=Math.max(w/img.width, h/img.height), iw=img.width*r, ih=img.height*r; ctx.drawImage(img,(w-iw)/2,(h-ih)/2,iw,ih); }
+function dzDraw(){
+  if (!DZ) return; const c=$('dzCanvas'); if(!c) return; const B=dzBrand();
+  const [,W,H]=DZ_SIZES[DZ.size]; c.width=W; c.height=H; const ctx=c.getContext('2d'); const u=Math.min(W,H)/1080, pad=80*u;
+  const head=($('dzHead')||{}).value||'', sub=($('dzSub')||{}).value||'', foot=($('dzFoot')||{}).value||'', showLogo=!$('dzLogo')||$('dzLogo').checked;
+  // background
+  if (DZ.layout==='photo' && DZ.photo){ dzCover(ctx,DZ.photo,W,H); const g=ctx.createLinearGradient(0,H*.35,0,H); g.addColorStop(0,'rgba(11,22,64,0)'); g.addColorStop(1,'rgba(11,22,64,.92)'); ctx.fillStyle=g; ctx.fillRect(0,0,W,H); }
+  else { const g=ctx.createLinearGradient(0,0,W,H); g.addColorStop(0,B.deep); g.addColorStop(1,B.deeper); ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+         if (DZ.photo && DZ.layout!=='give'){ ctx.globalAlpha=.18; dzCover(ctx,DZ.photo,W,H); ctx.globalAlpha=1; } }
+  ctx.fillStyle=B.gold; ctx.fillRect(pad, pad, 90*u, 8*u);          // gold accent
+  ctx.textBaseline='top';
+  const logoH = showLogo && DZ.logo ? 110*u : 0;
+  const bottom = H - pad - (foot?48*u:0) - (logoH?logoH+20*u:0);
+  let y = pad + 50*u, maxW = W - pad*2;
+  if (DZ.layout==='give' && DZ.qr) maxW = W - pad*2 - 300*u;
+  if (DZ.layout==='quote'){ ctx.fillStyle=B.gold; ctx.font=`700 ${220*u}px "${B.disp}", Georgia, serif`; ctx.fillText('“', pad-10*u, y-40*u); y += 150*u; }
+  const top = DZ.layout==='photo' ? Math.max(y, H*.45) : y;
+  const room = bottom - top - (sub?110*u:0);
+  const f = dzFit(ctx, head, maxW, room, B.disp, 700, (DZ.layout==='quote'?78:92)*u, 36*u, 1.18);
+  ctx.fillStyle='#fff'; ctx.font=`700 ${f.size}px "${B.disp}", Georgia, serif`;
+  const blockH = f.lines.length*f.size*1.18 + (sub ? 28*u + 52*u*Math.min(2,Math.ceil(sub.length/40)) : 0);
+  let ty = (DZ.layout==='announce'||DZ.layout==='give') ? Math.max(top, (top+bottom)/2 - blockH/2) : top; f.lines.forEach(l=>{ ctx.fillText(l, pad, ty); ty += f.size*1.18; });
+  if (sub){ ctx.fillStyle=DZ.layout==='announce'||DZ.layout==='give'?B.gold:'rgba(255,255,255,.85)'; ctx.font=`${DZ.layout==='quote'?'italic 400':'600'} ${42*u}px "${B.body}", Helvetica, sans-serif`;
+    dzWrap(ctx, sub, maxW).slice(0,2).forEach((l,i)=>ctx.fillText(l, pad, ty + 28*u + i*52*u)); }
+  if (DZ.layout==='give' && DZ.qr){ const q=260*u, qx=W-pad-q, qy=Math.max(top, (top+bottom)/2 - (q+40*u)/2); ctx.fillStyle='#fff'; ctx.fillRect(qx-14*u,qy-14*u,q+28*u,q+28*u); ctx.drawImage(DZ.qr,qx,qy,q,q);
+    ctx.fillStyle='rgba(255,255,255,.8)'; ctx.font=`600 ${26*u}px "${B.body}", sans-serif`; ctx.fillText('Scan to give', qx, qy+q+30*u); }
+  if (DZ.layout==='announce'){ ctx.fillStyle=B.gold; ctx.fillRect(0, H-18*u, W, 18*u); }
+  if (logoH){ const lw=logoH; ctx.drawImage(DZ.logo, pad, H-pad-(foot?48*u:0)-logoH, lw, lw);
+    ctx.fillStyle='#fff'; ctx.font=`700 ${40*u}px "${B.disp}", Georgia, serif`; ctx.fillText(ORG.wordmark||ORG.name||'', pad+lw+22*u, H-pad-(foot?48*u:0)-logoH+18*u);
+    if (ORG.wordmarkSub){ ctx.fillStyle=B.gold; ctx.font=`700 ${22*u}px "${B.body}", sans-serif`; ctx.fillText(ORG.wordmarkSub.split('').join(String.fromCharCode(8202)), pad+lw+24*u, H-pad-(foot?48*u:0)-logoH+68*u); } }
+  if (foot){ ctx.fillStyle='rgba(255,255,255,.7)'; ctx.font=`500 ${28*u}px "${B.body}", sans-serif`; ctx.fillText(foot, pad, H-pad-24*u); }
+}
+function dzBlob(){ return new Promise(res=>$('dzCanvas').toBlob(res,'image/png')); }
+async function dzDownload(){ try{ const b=await dzBlob(); const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=(ORG.tenantId||'post')+'-'+DZ.layout+'-'+DZ.size+'.png'; a.click(); }catch(e){ toast('Could not export this picture', true); } }
+async function dzUse(){
+  let blob; try{ blob=await dzBlob(); }catch(e){ return toast('Could not export this picture', true); }
+  const d=new Date(), path=`social/${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${Date.now()}_${DZ.layout}_${DZ.size}.png`;
+  $('dzMsg').textContent='Saving…';
+  const { error } = await sb.storage.from('media').upload(path, blob, { upsert:false, contentType:'image/png' });
+  if (error){ $('dzMsg').textContent=''; return toast(error.message, true); }
+  const { data } = sb.storage.from('media').getPublicUrl(path);
+  const id = DZ.inputId; if ($(id)) { $(id).value = data.publicUrl; if (typeof mediaPreview==='function') mediaPreview(id); }
+  toast('Picture saved to this post'); closeDesigner();
+}
+
 // ---------- influencers ----------
 let inflFilter = 'pipeline';
 function inflFilterBar(){
@@ -3779,6 +3877,42 @@ async function loadFunctionAccess(){
                    :`<button class="btn btn-ghost" style="padding:4px 10px" onclick="event.stopPropagation();reonboardUser('${s.id}')">Re-onboard</button>`}</div>`];
     }), null, 'No staff accounts.');
 }
+// Add a teammate. They get access the first time they sign in with their email.
+const TEAM_PRESETS = {
+  social: ['Social and content team', ['content','social','blog','library','documents']],
+  grants: ['Grants and programs', ['grants','partners','countries','documents','library','content']],
+  ops:    ['Operations and front desk', ['overview','tickets','beneficiaries','volunteers','documents','library']]
+};
+function openAddTeammate(){
+  const boxes = VIEWS.filter(([k])=>k!=='settings').map(([k,l])=>`<label class="chk"><input type="checkbox" class="tmFn" value="${k}"> ${l}</label>`).join('');
+  modal(`<h2 class="serif text-2xl font-semibold mb-1" style="color:var(--navy)">Add a teammate</h2>
+    <p class="text-sm text-gray-500 mb-4">Choose what they can open. They sign in at <b>${esc(location.host)}</b> with their own email: type it, click <b>Email me a sign-in link</b>, and their access is ready.</p>
+    <div class="grid md:grid-cols-2 gap-3 mb-3">
+      <div><label>Name</label><input id="tmName" placeholder="Full name"></div>
+      <div><label>Email</label><input id="tmEmail" type="email" placeholder="name@example.com"></div>
+    </div>
+    <label>Start from</label>
+    <div class="flex gap-2 flex-wrap mb-3">${Object.entries(TEAM_PRESETS).map(([k,[l]])=>`<button class="pill-tab" onclick="tmPreset('${k}')">${l}</button>`).join('')}</div>
+    <div class="chkgrid mb-4">${boxes}</div>
+    <div class="text-right"><button class="btn btn-ghost mr-2" onclick="closeModal()">Cancel</button><button class="btn btn-gold" onclick="saveTeammate()">Give access</button></div>`);
+  tmPreset('social');
+}
+function tmPreset(k){ const want = new Set(TEAM_PRESETS[k][1]); document.querySelectorAll('.tmFn').forEach(b=>b.checked=want.has(b.value)); }
+async function saveTeammate(){
+  const email = $('tmEmail').value.trim(), name = $('tmName').value.trim();
+  const fns = [...document.querySelectorAll('.tmFn:checked')].map(b=>b.value);
+  if (!email) return toast('Email required', true);
+  if (!fns.length) return toast('Tick at least one section', true);
+  const access = fns.includes('social') ? 'comms' : null;
+  const { data, error } = await sb.rpc('invite_staff', { p_email: email, p_name: name, p_access_role: access, p_functions: fns });
+  if (error) return toast(error.message, true);
+  const msg = data==='active' ? 'already has a login, so their access is live now.' : 'will have access the first time they sign in.';
+  modal(`<h2 class="serif text-2xl font-semibold mb-2" style="color:var(--navy)">${esc(name||email)} is set up</h2>
+    <p class="text-sm text-gray-600 mb-3">${esc(email)} ${msg}</p>
+    <p class="text-sm text-gray-600 mb-2">Send them this note:</p>
+    <textarea readonly rows="5" onclick="this.select()">Hi ${name?name.split(' ')[0]:''}, you now have access to Mission Control. Go to ${location.origin}, type ${email}, and click "Email me a sign-in link". Open the link from your inbox and you are in.</textarea>
+    <div class="text-right mt-3"><button class="btn btn-gold" onclick="closeModal();loadFunctionAccess()">Done</button></div>`);
+}
 async function editFunctions(staffId){
   const { data: s } = await sb.from('staff').select('*').eq('id', staffId).single();
   const current = s.functions; // null = all
@@ -4612,10 +4746,50 @@ async function loadSocial(){
               draft:['Drafts', r=>r.status==='draft'], approved:['Approved', r=>r.status==='approved'],
               posted:['Posted', r=>['posted','published'].includes(r.status)], failed:['Failed', r=>r.status==='failed'], all:['All', ()=>true] };
   $('socialFilters').innerHTML = Object.entries(F).map(([k,[l,f]]) => `<button class="pill-tab ${SOCIAL_FILTER===k?'active':''}" onclick="SOCIAL_FILTER='${k}';loadSocial()">${l} <span style="opacity:.6">${rows.filter(f).length}</span></button>`).join('');
-  const shown = rows.filter(F[SOCIAL_FILTER][1]).sort((a,b)=> SOCIAL_FILTER==='upcoming' ? (a.scheduled_at||'').localeCompare(b.scheduled_at||'') : 0);
+  const camps=[...new Set(rows.map(r=>r.campaign).filter(Boolean))].sort();
+  $('socialFilters').innerHTML += camps.length ? `<select style="width:auto;margin-left:auto" onchange="SOCIAL_CAMPAIGN=this.value;loadSocial()"><option value="">All campaigns</option>${camps.map(c=>`<option ${window.SOCIAL_CAMPAIGN===c?'selected':''}>${esc(c)}</option>`).join('')}</select>` : '';
+  const shown = rows.filter(F[SOCIAL_FILTER][1]).filter(r=>!window.SOCIAL_CAMPAIGN||r.campaign===window.SOCIAL_CAMPAIGN).sort((a,b)=> SOCIAL_FILTER==='upcoming' ? (a.scheduled_at||'').localeCompare(b.scheduled_at||'') : 0);
   $('socialTable').innerHTML=tableHtml(['Platform','Post','Campaign','Scheduled','Status'],
     shown.map(p=>[esc(p.platform||'—'), `<div style="max-width:360px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--navy)">${esc((p.body||'').slice(0,120))}</div>`, esc(p.campaign||'—'), p.scheduled_at?fmtDt(p.scheduled_at):'—', badge(p.status)]),
     i=>`openSocialPost('${shown[i].id}')`, SOCIAL_FILTER==='upcoming' ? 'Nothing scheduled ahead. Plan the next four weeks and the calendar fills with drafts to approve.' : 'Nothing here.');
+}
+// Launch a campaign: one message, several platforms, a schedule. Every post
+// lands as a draft the team can edit, swap pictures on, and approve.
+function openCampaign(){
+  const d=new Date(); d.setDate(d.getDate()+((9-d.getDay())%7||7)); const start=d.toISOString().slice(0,10);
+  const days=[['1','Mon'],['2','Tue'],['3','Wed'],['4','Thu'],['5','Fri'],['6','Sat'],['0','Sun']];
+  modal(`<h2 class="serif text-2xl font-semibold mb-1" style="color:var(--navy)">Launch a campaign</h2>
+    <p class="text-sm text-gray-500 mb-4">Write the message once. Mission Control lays it out across the platforms and weeks you choose, as drafts. Edit each one, change pictures, then approve.</p>
+    <div class="grid md:grid-cols-2 gap-3 mb-3">
+      <div class="md:col-span-2"><label>Campaign name</label><input id="cgName" placeholder="Giving Tuesday 2026"></div>
+      <div class="md:col-span-2"><label>Main message</label><textarea id="cgBody" rows="4" placeholder="What every post should say. Add a link or a call to action."></textarea></div>
+      <div><label>Starts</label><input id="cgStart" type="date" value="${start}"></div>
+      <div><label>For how many weeks</label><select id="cgWeeks">${[1,2,3,4,6,8].map(n=>`<option ${n===4?'selected':''}>${n}</option>`).join('')}</select></div>
+      <div><label>Time of day</label><input id="cgTime" type="time" value="10:00"></div>
+      <div><label>Language</label><select id="cgLang">${(ORG.languages||CFG.languages||['en']).map(l=>`<option value="${l}">${l.toUpperCase()}</option>`).join('')}</select></div>
+      <div class="md:col-span-2"><label>Posting days</label><div class="flex gap-3 flex-wrap">${days.map(([v,l])=>`<label class="chk"><input type="checkbox" class="cgDay" value="${v}" ${v==='2'||v==='4'?'checked':''}> ${l}</label>`).join('')}</div></div>
+      <div class="md:col-span-2"><label>Platforms</label><div class="flex gap-3 flex-wrap">${SM_PLATFORMS2.map(p=>`<label class="chk"><input type="checkbox" class="cgPf" value="${p}" ${['instagram','facebook','linkedin','twitter'].includes(p)?'checked':''}> ${p}</label>`).join('')}</div></div>
+      <div class="md:col-span-2"><label>Picture for every post (optional)</label><input id="cgMedia" placeholder="Upload, create, or paste a link">${mediaPicker('cgMedia')}</div>
+    </div>
+    <div id="cgCount" class="text-sm text-gray-500 mb-3"></div>
+    <div class="text-right"><button class="btn btn-ghost mr-2" onclick="closeModal()">Cancel</button><button class="btn btn-gold" onclick="launchCampaign()">Create the drafts</button></div>`);
+  const upd=()=>{ const n=cgSlots().length*document.querySelectorAll('.cgPf:checked').length; $('cgCount').innerHTML=`This makes <b>${n}</b> draft post${n===1?'':'s'}.`; };
+  document.querySelectorAll('.cgDay,.cgPf,#cgWeeks,#cgStart').forEach(el=>el.addEventListener('change',upd)); upd();
+}
+function cgSlots(){
+  const start=$('cgStart').value, weeks=+$('cgWeeks').value, days=new Set([...document.querySelectorAll('.cgDay:checked')].map(b=>+b.value));
+  const [hh,mm]=($('cgTime').value||'10:00').split(':').map(Number); const out=[]; if(!start) return out;
+  const d0=new Date(start+'T00:00:00'); for(let i=0;i<weeks*7;i++){ const d=new Date(d0); d.setDate(d0.getDate()+i); if(days.has(d.getDay())){ d.setHours(hh,mm,0,0); out.push(d.toISOString()); } }
+  return out;
+}
+async function launchCampaign(){
+  const name=$('cgName').value.trim(), body=$('cgBody').value.trim(); const pfs=[...document.querySelectorAll('.cgPf:checked')].map(b=>b.value); const slots=cgSlots();
+  if(!name) return toast('Give the campaign a name',true); if(!body) return toast('Write the main message',true);
+  if(!pfs.length||!slots.length) return toast('Choose at least one platform and one posting day',true);
+  const rows=[]; slots.forEach(t=>pfs.forEach(p=>rows.push({platform:p,status:'draft',body,campaign:name,language:$('cgLang').value||'en',media_url:$('cgMedia').value||null,scheduled_at:t})));
+  const { error }=await sb.from('content_calendar').insert(rows); if(error) return toast(error.message,true);
+  sb.rpc('log_audit',{p_event:'CAMPAIGN_LAUNCHED',p_resource:'content_calendar',p_action:'insert',p_subject:name,p_details:rows.length+' drafts'}).then(undefined,()=>{});
+  toast(rows.length+' drafts created for '+name); closeModal(); window.SOCIAL_FILTER='upcoming'; window.SOCIAL_CAMPAIGN=name; loadSocial();
 }
 function openNewSocial(){
   modal(`<h2 class="serif text-2xl font-semibold mb-4" style="color:var(--navy)">Compose post</h2>
