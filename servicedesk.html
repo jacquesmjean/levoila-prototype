@@ -894,14 +894,46 @@ async function applyAuth(session){
     const { data } = await sb.from('staff').select('*').eq('id', session.user.id).maybeSingle();
     if (!data) { $('authView').classList.add('hidden'); $('deniedView').classList.remove('hidden'); return; }
     ME = data;
+    ME._readOnly = !!(ME.access_role && ['observer','auditor','viewer'].includes(ME.access_role));
     try { const { data:ts } = await sb.from('tenant_settings').select('*').limit(1).maybeSingle(); if(ts){ TSET=ts; applyTenantSettings(ts); } } catch(e){}
     $('authView').classList.add('hidden'); $('deniedView').classList.add('hidden'); $('appView').classList.remove('hidden');
     $('whoami').textContent = `${ME.email} · ${ME.role}`;
     buildNav(); { const first = canSee('overview') ? 'overview' : ((VIEWS.find(([k])=>canSee(k))||['overview'])[0]); show(first); }
+    applyReadOnly();
   } catch (e) {
     console.error('auth gate failed', e);
     try { $('authView').classList.remove('hidden'); $('appView').classList.add('hidden'); $('deniedView').classList.add('hidden'); } catch(_){}
     try { authMsg('Something went wrong signing you in. Please try again.'); } catch(_){}
+  }
+}
+// Read-only viewers (Observer / Auditor access roles): writes are already blocked by
+// RLS; this keeps the UI honest — hide the write CTAs and intercept any that slip through,
+// so a read-only guest never clicks a button that errors.
+function applyReadOnly(){
+  if(!ME || !ME._readOnly){ document.body.classList.remove('ro-viewer'); return; }
+  document.body.classList.add('ro-viewer');
+  if(!document.getElementById('roStyle')){
+    const st=document.createElement('style'); st.id='roStyle';
+    st.textContent='body.ro-viewer .btn-gold{display:none!important}';
+    document.head.appendChild(st);
+  }
+  if(!document.getElementById('roBanner')){
+    const b=document.createElement('div'); b.id='roBanner';
+    b.style.cssText='position:sticky;top:0;z-index:60;background:var(--navy,#0B2545);color:var(--limestone,#F4F1EA);font-size:12.5px;letter-spacing:.02em;padding:7px 16px;text-align:center;border-bottom:1px solid var(--gold,#B6862C)';
+    b.textContent='Read-only access — you can explore everything here; editing is disabled for your account.';
+    document.body.prepend(b);
+  }
+  if(!window.__roGuard){
+    window.__roGuard=true;
+    document.addEventListener('click', function(e){
+      if(!document.body.classList.contains('ro-viewer')) return;
+      const el=e.target.closest('button, a.btn, .btn'); if(!el) return;
+      const t=(el.textContent||'').trim().toLowerCase();
+      if(/(^|\b)(save|publish|unpublish|delete|remove|confirm|create|compose|approve|send outreach|invite|assign|\+ )/.test(t)){
+        e.preventDefault(); e.stopPropagation();
+        try{ toast('Read-only access — changes are disabled for your account', true); }catch(_){}
+      }
+    }, true);
   }
 }
 // React to sign-in / sign-out.
