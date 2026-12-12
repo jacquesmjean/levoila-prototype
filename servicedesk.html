@@ -568,6 +568,7 @@
           <button class="btn btn-gold" onclick="openNewMeeting()">+ New meeting</button>
         </div>
         <p class="text-sm text-gray-500 mb-6">Governance of the trust — the board, its committees, meetings, and resolutions of record.</p>
+        <div id="boardSigNotice"></div>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-9" id="boardKpis"></div>
         <div class="cc-section-label">Members · click a member for notes, hours, meetings and documents</div>
         <div id="boardMembers" class="grid md:grid-cols-3 gap-4 mb-9"></div>
@@ -2704,6 +2705,54 @@ let CONTENT_FILTER = 'all', SOCIAL_ACCTS = null, SOCIAL_CONFIGURED = false;
 
 async function getToken(){ const { data } = await sb.auth.getSession(); return data.session ? data.session.access_token : null; }
 
+/* ---- Email signing links (api/send-sign-links → Resend) ---- */
+async function emailSignLinks(ids, opts){
+  opts = opts || {};
+  const token = await getToken(); if (!token) { toast('Please sign in again', true); return {}; }
+  try {
+    const r = await fetch('/api/send-sign-links', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+      body: JSON.stringify({ ids, note: opts.note || '' }) });
+    const d = await r.json().catch(()=>({}));
+    if (!r.ok) { toast(d.error || 'Could not send', true); return d; }
+    if (!d.sent) toast('Not sent: ' + (((d.results||[]).map(x=>x.error).filter(Boolean))[0] || 'unknown error'), true);
+    else toast(d.sent===1 ? 'Email sent' : (d.sent+' emails sent' + (d.failed ? ', '+d.failed+' not sent' : '')));
+    return d;
+  } catch(e) { toast('Could not reach the server', true); return {}; }
+}
+// The window shown right after a signing link is created: email it, or copy it.
+function sigReadyModal(o){
+  const first = String(o.name||'').trim().split(/\s+/)[0] || 'the signer';
+  window.__sigReady = o;
+  return modal(`<h2 class="serif text-2xl font-semibold mb-2" style="color:var(--navy)">${esc(o.title)}</h2>
+    <p class="text-sm text-gray-500 mb-3">${o.intro||'This private link opens the document and records the signature into the audit chain.'}
+    ${o.email ? `Send it now to <b>${esc(o.email)}</b>.` : `<b>${esc(o.name||'This person')} has no email address on file.</b> Add one to their record, or copy the link and send it yourself.`}</p>
+    ${o.email ? `<label class="block text-sm font-semibold mb-1">Personal note (optional)</label><textarea id="sigNote" rows="2" placeholder="A short line from you, added to the email"></textarea>` : ''}
+    <label class="block text-sm font-semibold mt-3 mb-1">Signing link</label>
+    <input value="${o.url}" readonly onclick="this.select()">
+    <div class="text-right mt-3">
+      <button class="btn btn-ghost mr-2" onclick="navigator.clipboard.writeText('${o.url}').then(()=>toast('Copied'))">Copy link</button>
+      ${o.email ? `<button class="btn btn-ghost mr-2" onclick="sigReadyDone()">Not now</button><button class="btn btn-gold" onclick="sigReadySend()">Email it to ${esc(first)}</button>`
+                : `<button class="btn btn-gold" onclick="sigReadyDone()">Done</button>`}</div>`);
+}
+async function sigReadySend(){
+  const o = window.__sigReady || {}; const note = ($('sigNote')||{}).value || '';
+  const d = await emailSignLinks([o.id], { note });
+  if (d && d.sent) sigReadyDone();
+}
+function sigReadyDone(){ const o = window.__sigReady || {}; closeModal(); try { if (o.reload) window[o.reload](); } catch(e){} }
+async function emailUnsentLinks(reload){
+  // Never email your own documents to yourself in bulk.
+  let q = sb.from('signature_requests').select('id').in('status',['sent','viewed']).is('emailed_at',null).not('signer_email','is',null);
+  if (ME && ME.email) q = q.neq('signer_email', ME.email);
+  const { data } = await q.limit(100);
+  const ids = (data||[]).map(r=>r.id);
+  if (!ids.length) return toast('Every open signing link has already been emailed');
+  if (!confirmSoft(ids.length)) return;
+  await emailSignLinks(ids);
+  try { if (reload) window[reload](); } catch(e){}
+}
+function confirmSoft(n){ return window.confirm('Email '+n+' signing link'+(n===1?'':'s')+' now? Each person receives their own private link.'); }
+
 /* ===================== Executive Copilot ===================== */
 let CP_HISTORY = [];
 let CP_SNAP = null;
@@ -3325,17 +3374,11 @@ async function issueGateDoc(pid, gateKey, extra){
   const { data, error } = await sb.from('signature_requests').insert({
     title: t.name+' — '+p.name, body_html: html, signer_name: p.name, signer_email: p.email,
     signer_role: p.role_title||p.type, status:'sent', gate_key: gateKey, created_by: ME.id
-  }).select('token').single();
+  }).select('id,token').single();
   if (error) return toast(error.message, true);
   await sb.rpc('sync_person_compliance', { p_person_id: pid });
   const url = location.origin+'/sign?t='+data.token;
-  modal(`<h2 class="serif text-2xl font-semibold mb-2" style="color:var(--navy)">${esc(t.name)} ready for ${esc(p.name)}</h2>
-    <p class="text-sm text-gray-500 mb-3">This link opens the document and records the signature into the audit chain.
-    <b>Nothing has been emailed.</b> Send the link yourself, and the requirement will show as awaiting signature until it is signed.</p>
-    <input value="${url}" readonly onclick="this.select()">
-    <div class="text-right mt-3">
-      <button class="btn btn-ghost mr-2" onclick="navigator.clipboard.writeText('${url}').then(()=>toast('Copied'))">Copy link</button>
-      <button class="btn btn-gold" onclick="closeModal();loadBoard()">Done</button></div>`);
+  sigReadyModal({ id:data.id, url, title: t.name+' ready for '+p.name, name:p.name, email:p.email, reload:'loadBoard' });
 }
 
 async function attestGate(pid, gateKey){
@@ -3358,6 +3401,11 @@ async function refreshCompliance(){
 }
 
 async function loadBoard(){
+  (ME && ME.email ? sb.from('signature_requests').select('id',{count:'exact',head:true}).in('status',['sent','viewed']).is('emailed_at',null).not('signer_email','is',null).neq('signer_email', ME.email)
+                  : sb.from('signature_requests').select('id',{count:'exact',head:true}).in('status',['sent','viewed']).is('emailed_at',null).not('signer_email','is',null)).then(({count})=>{
+    const el=$('boardSigNotice'); if(!el) return;
+    el.innerHTML = count ? `<div class="flex items-center justify-between gap-3 mb-6 p-3" style="background:#FFF8E6;border:1px solid #F0D58A;border-radius:10px"><div class="text-sm" style="color:#7A5200"><b>${count} document${count===1?' is':'s are'} waiting to be emailed.</b> Members have not received ${count===1?'it':'them'} yet.</div><button class="btn btn-gold" onclick="emailUnsentLinks('loadBoard')">Email ${count===1?'it':'all '+count}</button></div>` : '';
+  }, ()=>{});
   const { data: g, error } = await sb.rpc('governance_stats');
   if (error) return toast(error.message, true);
   $('boardKpis').innerHTML = [
@@ -4557,17 +4605,17 @@ async function genSaveVault(i){
 }
 async function genCreateSign(i){
   const {t,html}=genRender(i); const name=$('genSName').value.trim();
-  const { data, error }=await sb.from('signature_requests').insert({title:t.name, body_html:html, signer_name:name||null, signer_email:$('genSEmail').value||null, signer_role:$('genSRole').value||null, status:'sent', created_by:ME.id, gate_key:t.gate_key||null}).select('token').single();
+  const { data, error }=await sb.from('signature_requests').insert({title:t.name, body_html:html, signer_name:name||null, signer_email:$('genSEmail').value||null, signer_role:$('genSRole').value||null, status:'sent', created_by:ME.id, gate_key:t.gate_key||null}).select('id,token').single();
   if(error) return toast(error.message,true);
   const url=location.origin+'/sign?t='+data.token;
-  modal(`<h2 class="serif text-2xl font-semibold mb-2" style="color:var(--navy)">Signing link ready</h2><p class="text-sm text-gray-500 mb-3">Send this private link to ${esc(name||'the signer')}. It opens the document and records their signature into your audit chain.</p>
-    <input value="${url}" readonly onclick="this.select()"><div class="text-right mt-3"><button class="btn btn-ghost mr-2" onclick="navigator.clipboard.writeText('${url}').then(()=>toast('Copied'))">Copy link</button><button class="btn btn-gold" onclick="closeModal();loadDocsView()">Done</button></div>`);
+  sigReadyModal({ id:data.id, url, title:'Signing link ready', name, email:($('genSEmail').value||'').trim(), reload:'loadDocsView' });
 }
 async function loadSignatures(){
   const { data }=await sb.from('signature_requests').select('*').order('created_at',{ascending:false}).limit(100);
   const rows=data||[];
-  $('sigTable').innerHTML=tableHtml(['Document','Signer','Status','Created','Signed'],
-    rows.map(s=>[`<b style="color:var(--navy)">${esc(s.title)}</b>`, esc(s.signer_name||s.signer_email||'—'), badge(s.status), fmtD(s.created_at), s.signed_at?fmtD(s.signed_at):'—']),
+  const unsent = rows.filter(s=>['sent','viewed'].includes(s.status) && !s.emailed_at && s.signer_email && s.signer_email!==(ME&&ME.email)).length;
+  $('sigTable').innerHTML=(unsent?`<div class="flex items-center justify-between gap-3 mb-3 p-3" style="background:#FFF8E6;border:1px solid #F0D58A;border-radius:10px"><div class="text-sm" style="color:#7A5200"><b>${unsent} signing link${unsent===1?' has':'s have'} not been emailed yet.</b> The signers have not received anything.</div><button class="btn btn-gold" onclick="emailUnsentLinks('loadSignatures')">Email ${unsent===1?'it':'all '+unsent}</button></div>`:'')+tableHtml(['Document','Signer','Status','Emailed','Signed'],
+    rows.map(s=>[`<b style="color:var(--navy)">${esc(s.title)}</b>`, esc(s.signer_name||s.signer_email||'—'), badge(s.status), s.emailed_at?fmtD(s.emailed_at):(s.status==='signed'?'—':(s.last_email_error?'<span class="text-xs" style="color:var(--red)">failed</span>':'<span class="text-xs" style="color:#8A5A00">not yet</span>')), s.signed_at?fmtD(s.signed_at):'—']),
     i=>`openSignature('${rows[i].id}')`, 'No signing requests yet. Use “Generate & sign”.');
 }
 async function openSignature(id){
@@ -4576,7 +4624,8 @@ async function openSignature(id){
   modal(`<div class="flex items-start justify-between mb-3"><div><h2 class="serif text-2xl font-semibold" style="color:var(--navy)">${esc(s.title)}</h2><div class="text-xs text-gray-400">${esc(s.signer_name||'')} · ${badge(s.status)}</div></div><button class="btn btn-ghost" onclick="closeModal()">Close</button></div>
     ${s.status==='signed'?`<div class="kpi mb-3"><div class="text-sm" style="color:#1a7f37">Signed ${fmtDt(s.signed_at)}</div><div class="text-xs text-gray-400" style="word-break:break-all">Integrity hash: ${esc(s.signature_hash||'')}</div>${(s.signature_type==='drawn'&&s.signature_value)?`<img src="${s.signature_value}" style="max-height:70px;margin-top:8px">`:`<div class="serif italic text-lg" style="color:var(--navy);margin-top:6px">${esc(s.signature_value||s.signer_name||'')}</div>`}</div>`:`<div class="mb-3"><label>Private signing link</label><input value="${url}" readonly onclick="this.select()"><div class="text-right mt-2"><button class="btn btn-ghost" onclick="navigator.clipboard.writeText('${url}').then(()=>toast('Copied'))">Copy link</button></div></div>`}
     <div style="border:1px solid #E5E0D5;border-radius:10px;padding:16px;background:#fff;max-height:320px;overflow:auto">${s.body_html}</div>
-    <div class="flex justify-end gap-2 mt-3"><button class="btn btn-ghost" onclick="sigLetterhead('${s.id}')">Letterhead / PDF</button>${(s.status!=='signed'&&s.status!=='voided')?`<button class="btn btn-ghost" onclick="voidSignature('${s.id}')">Void request</button>`:''}</div>`);
+    ${(s.status!=='signed'&&s.status!=='voided'&&s.status!=='cancelled')?`<div class="text-xs mt-3" style="color:${s.emailed_at?'#1a7f37':'#8A5A00'}">${s.emailed_at?'Emailed to '+esc(s.signer_email||'')+' on '+fmtDt(s.emailed_at)+((s.email_count||0)>1?' ('+s.email_count+' times)':''):(s.signer_email?'Not emailed yet.':'No email address on this request.')}${s.last_email_error?' Last attempt failed: '+esc(s.last_email_error):''}</div>`:''}
+    <div class="flex justify-end gap-2 mt-3">${(s.status!=='signed'&&s.status!=='voided'&&s.status!=='cancelled'&&s.signer_email)?`<button class="btn btn-gold" onclick="emailSignLinks(['${s.id}']).then(d=>{if(d&&d.sent){closeModal();loadDocsView();}})">${s.emailed_at?'Email it again':'Email signing link'}</button>`:''}<button class="btn btn-ghost" onclick="sigLetterhead('${s.id}')">Letterhead / PDF</button>${(s.status!=='signed'&&s.status!=='voided')?`<button class="btn btn-ghost" onclick="voidSignature('${s.id}')">Void request</button>`:''}</div>`);
 }
 async function sigLetterhead(id){
   const { data:s }=await sb.from('signature_requests').select('*').eq('id',id).single(); if(!s) return;
@@ -4929,10 +4978,10 @@ async function genVolDoc(id, kind){
   const t=tpls[0];
   const vals={volunteer_name:v.name, hours_total:total, period:String(yr), role:(v.skills||'Volunteer').slice(0,60), issue_date:new Date().toISOString().slice(0,10)};
   const html=mdToHtml(renderTemplate(t.body_md, vals));
-  const { data, error }=await sb.from('signature_requests').insert({title:tplName+' — '+v.name, body_html:html, signer_name:v.name, signer_email:v.email, signer_role:'Volunteer', status:'sent', created_by:ME.id}).select('token').single();
+  const { data, error }=await sb.from('signature_requests').insert({title:tplName+' — '+v.name, body_html:html, signer_name:v.name, signer_email:v.email, signer_role:'Volunteer', status:'sent', created_by:ME.id}).select('id,token').single();
   if(error) return toast(error.message,true);
   const url=location.origin+'/sign?t='+data.token;
-  modal(`<h2 class="serif text-2xl font-semibold mb-2" style="color:var(--navy)">${esc(tplName)} ready</h2><p class="text-sm text-gray-500 mb-3">Generated for ${esc(v.name)} — ${total} approved hours. Send the link for acknowledgment, or find it in Documents → Signature requests.</p><input value="${url}" readonly onclick="this.select()"><div class="text-right mt-3"><button class="btn btn-ghost mr-2" onclick="navigator.clipboard.writeText('${url}').then(()=>toast('Copied'))">Copy link</button><button class="btn btn-gold" onclick="closeModal();loadVols()">Done</button></div>`);
+  sigReadyModal({ id:data.id, url, title:tplName+' ready', name:v.name, email:v.email, intro:'Generated for '+esc(v.name)+', '+total+' approved hours. This private link asks them to acknowledge it.', reload:'loadVols' });
 }
 
 </script>
